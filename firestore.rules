@@ -111,5 +111,148 @@ service cloud.firestore {
      && get(/databases/$(database)/documents/communityPosts/$(request.resource.data.postId)).data.status != 'hidden';
    allow update, delete: if false;
   }
+  // Only anonymous resource listings: no beneficiary names, phones, CNICs or addresses.
+  match /rescueEntries/{id} {
+   function valid() {
+    let p = request.resource.data;
+    return p.keys().hasOnly(['id','authorId','direction','kind','title','description','area','quantity','urgent','consent','foodSafe','preparedAt','deadline','status','createdAt','partnerId','assignmentId','volunteerId','reviewerId','confirmedBy'])
+      && p.id == id && text(p.authorId,1,128) && p.direction in ['need','offer']
+      && p.kind in ['sadqa','zakat','ration','food','clothing','books','equipment','household']
+      && text(p.title,1,100) && text(p.description,1,700) && area(p.area)
+      && p.quantity is int && p.quantity > 0 && (p.kind in ['sadqa','zakat'] ? p.quantity <= 1000000 : p.quantity <= 10000)
+      && p.urgent is bool && p.consent is bool && p.foodSafe is bool && p.preparedAt is int && p.deadline is int
+      && (p.direction != 'need' || p.consent)
+      && (p.kind == 'food' && p.direction == 'offer' ?
+        p.foodSafe && p.preparedAt > 0 && p.deadline > p.preparedAt && p.deadline <= p.preparedAt + 3600000 :
+        !p.foodSafe && p.preparedAt == 0 && p.deadline == 0)
+      && p.status in ['pending','open','connected','reserved','delivered','confirmed','declined','withdrawn']
+      && p.createdAt is int && p.createdAt > 0 && text(p.partnerId,0,128) && text(p.assignmentId,0,128) && text(p.volunteerId,0,128)
+      && text(p.reviewerId,0,128) && text(p.confirmedBy,0,128);
+   }
+   function fresh(p) { return p.kind != 'food' || p.direction != 'offer' || p.deadline > request.time.toMillis(); }
+   function isVolunteer(uid) {
+    let p = get(/databases/$(database)/documents/communityProfiles/$(uid)).data;
+    return p.role == 'volunteer' && p.status == 'active';
+   }
+   function changingOnly(fields) { return request.resource.data.diff(resource.data).affectedKeys().hasOnly(fields); }
+   function partnerBefore(pid) { return get(/databases/$(database)/documents/rescueEntries/$(pid)).data; }
+   function partnerAfter(pid) { return getAfter(/databases/$(database)/documents/rescueEntries/$(pid)).data; }
+   function connectPair() {
+    let p = request.resource.data;
+    let q = partnerBefore(p.partnerId);
+    let n = partnerAfter(p.partnerId);
+    let proposalId = p.direction == 'need' ? id + '__' + p.partnerId : p.partnerId + '__' + id;
+    let before = get(/databases/$(database)/documents/rescueProposals/$(proposalId)).data;
+    let after = getAfter(/databases/$(database)/documents/rescueProposals/$(proposalId)).data;
+    return resource.data.status == 'open' && p.status == 'connected' && p.partnerId != id && p.partnerId != ''
+      && changingOnly(['status','partnerId','assignmentId','volunteerId']) && p.volunteerId == ''
+      && q.status == 'open' && q.direction != p.direction && q.kind == p.kind && q.quantity == p.quantity && q.authorId != p.authorId
+      && fresh(p) && fresh(q) && before.status == 'pending' && after.status == 'accepted'
+      && before.to == request.auth.uid && before.from in [p.authorId,q.authorId] && before.to in [p.authorId,q.authorId]
+      && before.assignmentId == p.assignmentId && after.assignmentId == p.assignmentId
+      && n.status == 'connected' && n.partnerId == id && n.assignmentId == p.assignmentId && n.volunteerId == '';
+   }
+   function assignVolunteer() {
+    let p = request.resource.data;
+    let q = partnerBefore(resource.data.partnerId);
+    let n = partnerAfter(resource.data.partnerId);
+    return resource.data.status == 'connected' && p.status == 'reserved' && q.status == 'connected'
+      && q.partnerId == id && q.assignmentId == p.assignmentId && changingOnly(['status','volunteerId'])
+      && fresh(p) && fresh(q) && isVolunteer(p.volunteerId) && (admin() || p.volunteerId == request.auth.uid)
+      && p.volunteerId != (p.direction == 'offer' ? p.authorId : q.authorId)
+      && n.status == 'reserved' && n.partnerId == id && n.assignmentId == p.assignmentId && n.volunteerId == p.volunteerId;
+   }
+   function progress() {
+    let old = resource.data;
+    let p = request.resource.data;
+    let q = partnerBefore(old.partnerId);
+    let n = partnerAfter(old.partnerId);
+    return old.partnerId != '' && q.partnerId == id && q.status == old.status && q.volunteerId == old.volunteerId && q.assignmentId == old.assignmentId
+      && changingOnly(['status','partnerId','assignmentId','volunteerId','confirmedBy'])
+      && n.status == p.status && n.confirmedBy == p.confirmedBy && n.assignmentId == p.assignmentId
+      && ((p.status == 'delivered' && ((old.status == 'reserved' && old.volunteerId == request.auth.uid) || (old.status == 'connected' && request.auth.uid == (old.direction == 'offer' ? old.authorId : q.authorId)))
+          && fresh(old) && fresh(q) && p.confirmedBy == '' && p.partnerId == old.partnerId && p.assignmentId == old.assignmentId && p.volunteerId == old.volunteerId
+          && n.partnerId == id && n.volunteerId == old.volunteerId)
+       || (old.status == 'delivered' && p.status == 'confirmed' && p.confirmedBy == request.auth.uid
+          && request.auth.uid != old.volunteerId && request.auth.uid != (old.direction == 'offer' ? old.authorId : q.authorId)
+          && (admin() || request.auth.uid == (old.direction == 'need' ? old.authorId : q.authorId))
+          && p.partnerId == old.partnerId && p.assignmentId == old.assignmentId && p.volunteerId == old.volunteerId && n.partnerId == id && n.volunteerId == old.volunteerId)
+       || (old.status in ['connected','reserved'] && p.status == 'open' && p.partnerId == '' && p.assignmentId == '' && p.volunteerId == '' && p.confirmedBy == ''
+          && n.partnerId == '' && n.volunteerId == '' && (admin() || request.auth.uid in [old.volunteerId,old.authorId,q.authorId])));
+   }
+   allow read: if completed() && (resource.data.status in ['open','connected','reserved','delivered','confirmed'] || own(resource.data.authorId) || admin());
+   allow create: if activeSelf() && valid() && request.resource.data.authorId == request.auth.uid
+      && request.resource.data.status == (request.resource.data.direction == 'need' ? 'pending' : 'open')
+      && request.resource.data.partnerId == '' && request.resource.data.assignmentId == '' && request.resource.data.volunteerId == '' && request.resource.data.reviewerId == '' && request.resource.data.confirmedBy == ''
+      && fresh(request.resource.data) && request.resource.data.preparedAt <= request.time.toMillis();
+   allow update: if activeSelf() && valid() && (
+      (resource.data.status == 'pending' && resource.data.direction == 'need' && admin() && resource.data.authorId != request.auth.uid
+        && request.resource.data.status in ['open','declined'] && request.resource.data.reviewerId == request.auth.uid && changingOnly(['status','reviewerId']))
+      || (resource.data.status in ['pending','open'] && request.resource.data.status == 'withdrawn' && (own(resource.data.authorId) || admin()) && changingOnly(['status']))
+      || (resource.data.status == 'open' && request.resource.data.status == 'connected' && connectPair())
+      || (resource.data.status == 'connected' && request.resource.data.status == 'reserved' && assignVolunteer())
+      || (resource.data.status in ['connected','reserved','delivered'] && progress())
+   );
+   allow delete: if false;
+   match /handoffs/{assignmentId}/messages/{messageId} {
+    function need() { return get(/databases/$(database)/documents/rescueEntries/$(id)).data; }
+    function offer(pid) { return get(/databases/$(database)/documents/rescueEntries/$(pid)).data; }
+    function participant() {
+     let n = need();
+     let o = offer(n.partnerId);
+     return completed() && n.direction == 'need' && o.direction == 'offer' && n.partnerId != '' && o.partnerId == id && n.assignmentId == assignmentId && o.assignmentId == assignmentId
+       && n.status in ['connected','reserved','delivered','confirmed']
+       && request.auth.uid in [n.authorId,o.authorId,n.volunteerId];
+    }
+    allow read: if participant() && request.auth.uid in resource.data.participantIds;
+    allow create: if activeSelf() && participant() && need().status in ['connected','reserved','delivered']
+       && request.resource.data.keys().hasOnly(['authorId','body','createdAt','participantIds'])
+       && request.resource.data.participantIds == [need().authorId,offer(need().partnerId).authorId,need().volunteerId]
+       && request.resource.data.authorId == request.auth.uid && text(request.resource.data.body,1,500)
+       && request.resource.data.createdAt is int && request.resource.data.createdAt > 0;
+    allow update, delete: if false;
+   }
+  }
+  // A donor or requester invites the other. Only the recipient may accept.
+  match /rescueProposals/{id} {
+   function participant() { return completed() && request.auth.uid in [resource.data.from,resource.data.to]; }
+   function valid() {
+    let p = request.resource.data;
+    return p.keys().hasOnly(['id','needId','offerId','from','to','assignmentId','status','createdAt','updatedAt'])
+      && p.id == id && text(p.needId,1,128) && text(p.offerId,1,128) && id == p.needId + '__' + p.offerId
+      && text(p.from,1,128) && text(p.to,1,128) && p.from != p.to && text(p.assignmentId,36,36)
+      && p.status in ['pending','accepted','declined','cancelled'] && p.createdAt is int && p.updatedAt is int;
+   }
+   function eligible() {
+    let p = request.resource.data;
+    let n = get(/databases/$(database)/documents/rescueEntries/$(p.needId)).data;
+    let o = get(/databases/$(database)/documents/rescueEntries/$(p.offerId)).data;
+    return n.direction == 'need' && o.direction == 'offer' && n.status == 'open' && o.status == 'open'
+      && n.kind == o.kind && n.quantity == o.quantity && n.authorId != o.authorId
+      && p.from in [n.authorId,o.authorId] && p.to in [n.authorId,o.authorId]
+      && (o.kind != 'food' || o.deadline > request.time.toMillis());
+   }
+   function acceptedPair() {
+    let p = request.resource.data;
+    let n = getAfter(/databases/$(database)/documents/rescueEntries/$(p.needId)).data;
+    let o = getAfter(/databases/$(database)/documents/rescueEntries/$(p.offerId)).data;
+    return n.status == 'connected' && o.status == 'connected' && n.partnerId == p.offerId && o.partnerId == p.needId
+      && n.assignmentId == p.assignmentId && o.assignmentId == p.assignmentId && n.volunteerId == '' && o.volunteerId == '';
+   }
+   allow get: if completed() && (!exists(/databases/$(database)/documents/rescueProposals/$(id)) || participant());
+   allow list: if participant();
+   allow create: if activeSelf() && valid() && request.resource.data.status == 'pending' && request.resource.data.from == request.auth.uid && eligible();
+   allow update: if activeSelf() && valid() && participant() && (
+      (resource.data.status == 'pending' && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status','updatedAt'])
+       && ((request.auth.uid == resource.data.to && request.resource.data.status == 'accepted' && eligible() && acceptedPair())
+       || (request.auth.uid == resource.data.to && request.resource.data.status == 'declined')
+       || (request.auth.uid == resource.data.from && request.resource.data.status == 'cancelled')))
+      || (resource.data.status != 'pending' && (resource.data.status != 'declined' || resource.data.to == request.auth.uid)
+       && request.resource.data.status == 'pending' && request.resource.data.from == request.auth.uid
+       && request.resource.data.assignmentId != resource.data.assignmentId && eligible())
+   );
+   allow delete: if false;
+  }
+
  }
 }

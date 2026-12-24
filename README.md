@@ -50,7 +50,7 @@ This is a polished, working foundation, not a fully audited production release. 
 Original auth flow adapted from https://github.com/hasban-08/firebaseproject/blob/master/src/pages/Login.jsx. The authentication interface is now redesigned. React Bits BlurText component from https://github.com/DavidHDev/react-bits/blob/main/src/ts-default/TextAnimations/BlurText/BlurText.tsx; see REACT-BITS-LICENSE.md.
 
 ## Design assets
-- Retained optional React Bits GradientText component (not used in the new minimal UI): https://reactbits.dev/text-animations/gradient-text and https://github.com/DavidHDev/react-bits/blob/main/src/ts-default/TextAnimations/GradientText/GradientText.tsx ; same included React Bits license.
+- Retained optional React Bits GradientText component (not used in the new minimal UI; BlurText is active on the landing page): https://reactbits.dev/text-animations/gradient-text and https://github.com/DavidHDev/react-bits/blob/main/src/ts-default/TextAnimations/GradientText/GradientText.tsx ; same included React Bits license.
 - Local stock photograph: Julia M Cameron, [People Preparing Food Packs](https://www.pexels.com/photo/people-preparing-food-packs-6995247/), Pexels license. Illustrative stock photography, not actual Khidmat participants.
 - Self-hosted Manrope and DM Sans variable fonts (SIL Open Font License; see public/fonts/).
 
@@ -65,3 +65,50 @@ Build and browser demo checks are performed independently of live Firebase. Fire
 5. Sign out, sign in again; confirmed complete users should go directly to dashboard.
 6. Check that a separate verified member cannot read another user's communityPrivateProfiles document; non-admins cannot change role/status.
 7. Test reset password and, if enabled, Google sign-in. Test both a new and existing account. The app checks Firebase's email_verified flag; it does not perform CNIC identity verification.
+
+## Giving and Rescue (hackathon edition)
+The original compact white, black and blue UI is preserved; the duplicate icon-only navigation rail has been removed. New labelled-sidebar routes:
+- /dashboard/giving: Sadqa, Zakat and ration offers/anonymous needs.
+- /dashboard/food-rescue: safe, untouched prepared meals with a conservative one-hour pickup deadline from preparation. Donor attests handling, but a timer is not evidence that food is safe. Volunteers check storage, packaging and allergens and reject unsafe food. Guidance reference: https://www.foodsafety.gov/keep-food-safe/foodkeeper-app and https://ask.fsis.usda.gov/article/What-do-I-do-with-hot-take-out-food-if-I-dont-plan-to-eat-right-away
+- /dashboard/reuse: reusable clothes, books, equipment and household resources.
+- /dashboard/rescue-matches: deterministic exact-category/quantity matching (60 points plus 30 same area plus 10 urgent); split larger offers into separate listings to meet different quantities. No AI API.
+- /dashboard/my-assistance: offers, needs and volunteer assignments.
+- /dashboard/review: admin review and independent confirmation. Zakat approval requires appropriate eligibility review by a qualified reviewer; the app does not determine religious eligibility.
+- /dashboard/impact: independently confirmed offers summed once (meal count, items, ration packs, pledged PKR confirmed as delivered); unique-family counts are not inferred. Statistics are limited to the 200 loaded listings.
+- /demo/... mirrors the live routes with fictional local data. Use the **Preview as** selector to switch between demo admin, volunteer and member; these demo identities do not affect Firebase.
+- React Bits BlurText is actively used on the home heading with reduced-motion fallback; theme remains flat and simple.
+
+### Workflow and limitations
+1. A member or volunteer can create an anonymous request on behalf of an offline family with consent. Never include beneficiary name, phone, CNIC, exact address, photos or sensitive circumstances in listing text. Contact and delivery coordination happen independently via the existing community network, not by publishing private addresses.
+2. An independent admin reviews needs before they go public. Donors publish offers; money amounts are pledges, not payments or bank transfers handled by Khidmat.
+3. Compatible open listings trigger in-app suggestions. Either donor or request reporter sends an invitation; the other accepts or declines. Acceptance atomically reserves both records and opens private chat. Optional: an active volunteer can take the match or admin can assign one. The donor may also deliver directly.
+4. The direct donor or assigned volunteer reports real delivery; request reporter or independent admin confirms, excluding assigned volunteer and donor. A connected or reserved assignment can be released by participants/admin. Food offer expires before reservation/delivery reporting if its deadline passes.
+5. Only independently confirmed offers contribute to impact. Confirmation is a human attestation, not independently audited physical proof. No payment gateway, automatic bank transfers, live GPS, or formal identity verification.
+6. Public listings are anonymous; pending and declined listings are visible to the author and authorized admin in live Firestore. Free Spark plan quotas apply. Live Firebase testing requires your project credentials and must be completed before public release.
+
+### Deploy to Firebase Hosting (Spark, not App Hosting)
+Copy your project .env into this project before building. Keep it out of Git. Enable Email/Password (and Google if needed), create the default Firestore database, and use the Firebase CLI:
+```sh
+npm ci
+npm run build
+firebase login
+firebase deploy --only hosting,firestore:rules --project khidmat-ce66a
+```
+firebase.json already points to dist and includes SPA rewrites. Do not initialize App Hosting. Ensure the Firebase project ID matches your own project, and review rules before deploying to an existing database.
+
+### Local automated check
+```sh
+node --test tests/rescue.test.mjs
+npm run build
+```
+Browser demo test: choose Preview as Bilal, open My activity → Suggested matches, invite the ration donor, switch to Sana and accept via Notifications, exchange private messages, report delivery as Sana, then confirm as Bilal; impact should increase once. Repeat with the meals listing and volunteer pickup as Mariam. Refresh and check persistence. Test expired food, duplicate reservation, restricted review, and direct route guard. Live rules need Firebase Emulator Suite or a real test project with multiple independent accounts; the demo does not prove Firebase rules.
+
+Matched donor, request reporter and assigned volunteer can coordinate privately via **My activity → Assistance & chat → Open chat**. The handoff messages are restricted by both current assignment and per-message participant IDs. Released assignments close their chat. Displayed messages are limited to 100 loaded records. Do not share CNIC or bank credentials; disclose precise handoff location only when necessary and with consent.
+
+Optional reproducible browser QA: from this project, after building, run `npm install --no-save --package-lock=false playwright`, `npx playwright install chromium` then `node tests/browser.cjs`. Browser QA passed in the demo using a standalone Chromium runtime. Six model tests pass with `npm test`.
+
+### Simplified navigation and live notifications
+
+Community feed now includes reviewed needs, donation offers, food and regular community posts. Use the feed filters, or Give & request to create an offer or anonymous request. My activity includes suggestions, invitations, private coordination and status tracking. How it works explains each step. Admin tools are still separate. The working auth flow and existing Firebase collections remain unchanged; deploy the included updated Firestore rules for the additional rescueProposals collection and connected status.
+
+Notifications are derived from live Firestore data: compatible matches, incoming invitations, invitation responses, review and delivery status, connection requests and the latest inbound message in each of up to 12 active conversations. Read markers are local to the device/browser. No email or offline push service is integrated; when users return to the authenticated app they can see outstanding updates. The UI loads up to 200 resource/proposal records and 100 messages per conversation; this is a bounded hackathon implementation, not a large-scale notification backend. Messages sent before adding a volunteer remain visible only to the original participants. For live deployment, test with two separate accounts and the Firebase Emulator Suite or a test Firebase project; demo data are not a substitute for testing deployed rules.

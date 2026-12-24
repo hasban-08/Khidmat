@@ -1,0 +1,17 @@
+import {useEffect,useState} from 'react'
+import {collection,addDoc,onSnapshot,where,query,limit} from 'firebase/firestore'
+import {db} from '../lib/firebase'
+import {authError} from '../lib/auth'
+import type {Resource} from './model'
+import type {Community} from '../community/store'
+type Message={id:string;authorId:string;body:string;createdAt:number;participantIds:string[]}
+export default function Handoff({need,offer,community}:{need:Resource;offer:Resource;community:Community}){
+ const {uid,demo}=community,key='khidmat-handoff-'+need.assignmentId
+ const [messages,setMessages]=useState<Message[]>([]),[body,setBody]=useState(''),[busy,setBusy]=useState(false),[error,setError]=useState(''),[loading,setLoading]=useState(true)
+ useEffect(()=>{setError('');setLoading(true);setMessages([]);if(demo){try{const x=JSON.parse(localStorage.getItem(key)||'[]');if(Array.isArray(x))setMessages(x.filter(m=>m.participantIds.includes(uid)))}catch{}setLoading(false);return}if(!db){setError('Firestore unavailable.');setLoading(false);return}
+ return onSnapshot(query(collection(db,'rescueEntries',need.id,'handoffs',need.assignmentId,'messages'),where('participantIds','array-contains',uid),limit(100)),snap=>{setMessages(snap.docs.map(d=>({...d.data(),id:d.id} as Message)).sort((a,b)=>a.createdAt-b.createdAt));setLoading(false)},e=>{setError(authError(e));setLoading(false)})},[need.id,offer.id,need.assignmentId,demo,uid,key])
+ const participants=[need.authorId,offer.authorId,need.volunteerId]
+ const canWrite=participants.includes(uid)&&['connected','reserved','delivered'].includes(need.status)&&community.me?.status==='active'
+ async function send(e:React.FormEvent){e.preventDefault();if(!canWrite||!body.trim()||busy)return;setBusy(true);setError('');try{const item={authorId:uid,body:body.trim(),createdAt:Date.now(),participantIds:participants};if(demo){const previous=JSON.parse(localStorage.getItem(key)||"[]") as Message[];const next=[...previous,{...item,id:crypto.randomUUID()}];setMessages(next.filter(m=>m.participantIds.includes(uid)));localStorage.setItem(key,JSON.stringify(next));window.dispatchEvent(new Event('khidmat-handoff-change'))}else{if(!db)throw Error('Firestore unavailable.');await addDoc(collection(db,'rescueEntries',need.id,'handoffs',need.assignmentId,'messages'),item)}setBody('')}catch(e){setError(authError(e))}finally{setBusy(false)}}
+ return <section className="rescue-handoff"><p className="kc-muted">Private coordination between the donor, request reporter and volunteer (once assigned). Share necessary pickup instructions only with consent. Never share CNIC or bank credentials.</p>{error&&<p className="kc-error" role="alert">{error}</p>}{loading?<p role="status">Loading messages…</p>:<div className="handoff-messages">{messages.length?messages.map(m=><div key={m.id} className="handoff-message"><strong>{community.data.people.find(p=>p.id===m.authorId)?.name||'Participant'}</strong><small>{new Date(m.createdAt).toLocaleTimeString('en-PK',{hour:'numeric',minute:'2-digit'})}</small><p>{m.body}</p></div>):<p className="kc-muted">No coordination messages yet.</p>}</div>}{canWrite&&<form className="kc-form" onSubmit={send}><label>Coordination message<textarea required maxLength={500} rows={3} value={body} onChange={e=>setBody(e.target.value)} placeholder="Arrange a safe pickup or handover…"/></label><button className="kc-primary" disabled={busy||!body.trim()}>{busy?'Sending…':'Send message'}</button></form>}</section>
+}

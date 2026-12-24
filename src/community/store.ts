@@ -10,9 +10,9 @@ function readDemo():Data{try{const raw=localStorage.getItem(key);if(raw){const d
 const parse=<T,>(d:QueryDocumentSnapshot<DocumentData>)=>({...d.data(),id:d.id} as T)
 const linkId=(a:string,b:string)=>[a,b].sort().join('__')
 export function useCommunity(uid:string,demo:boolean){
- const [data,setData]=useState<Data>(()=>demo?readDemo():empty),[loading,setLoading]=useState(!demo),[error,setError]=useState(''),[admin,setAdmin]=useState(demo),[ownProfile,setOwnProfile]=useState<Person|undefined>(undefined)
+ const [data,setData]=useState<Data>(()=>demo?readDemo():empty),[loading,setLoading]=useState(!demo),[error,setError]=useState(''),[admin,setAdmin]=useState(demo&&uid==='demo-me'),[ownProfile,setOwnProfile]=useState<Person|undefined>(undefined)
  useEffect(()=>{
-  if(demo){setData(readDemo());setAdmin(true);setLoading(false);return}
+  if(demo){setData(readDemo());setAdmin(uid==='demo-me');setLoading(false);return}
   if(!db){setError('Firebase configuration is missing.');setLoading(false);return}
   setData(empty);setOwnProfile(undefined);setAdmin(false);setLoading(true);setError('')
   const ready=new Set<string>()
