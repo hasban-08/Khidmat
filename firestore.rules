@@ -215,7 +215,11 @@ service cloud.firestore {
   }
   // A donor or requester invites the other. Only the recipient may accept.
   match /rescueProposals/{id} {
+<<<<<<< HEAD
    function participant() { return completed() && request.auth.uid in [resource.data.from,resource.data.to]; }
+=======
+   function participant() { return completed() && (resource.data.from == request.auth.uid || resource.data.to == request.auth.uid); }
+>>>>>>> c20aea4 (some changes dine)
    function valid() {
     let p = request.resource.data;
     return p.keys().hasOnly(['id','needId','offerId','from','to','assignmentId','status','createdAt','updatedAt'])
