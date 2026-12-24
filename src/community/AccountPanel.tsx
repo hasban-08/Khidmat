@@ -1,0 +1,9 @@
+import {useState} from 'react'
+import {MailCheck,ShieldCheck,RefreshCw,KeyRound} from 'lucide-react'
+import {verifyEmail,resetPassword,authError} from '../lib/auth'
+import type {User} from 'firebase/auth'
+export default function AccountPanel({user}:{user:User}){
+ const [verified,setVerified]=useState(user.emailVerified),[busy,setBusy]=useState(false),[msg,setMsg]=useState(''),[error,setError]=useState('')
+ async function run(fn:()=>Promise<void>){setBusy(true);setError('');setMsg('');try{await fn()}catch(e){setError(authError(e))}finally{setBusy(false)}}
+ return <section className="kc-account"><div className="kc-section-title"><div><h2>Account & security</h2><p>Manage your sign-in email.</p></div><ShieldCheck size={25}/></div><div className="kc-account-row"><div><strong>{user.email||'No email'}</strong><p>{verified?'Email verified':'Email not verified yet'}</p></div>{verified?<span className="kc-success"><MailCheck size={17}/> Verified</span>:<button className="kc-outline" disabled={busy} onClick={()=>void run(async()=>{await verifyEmail(user);setMsg('Verification email sent. Check your inbox.')})}>Verify email</button>}</div>{!verified&&<button className="kc-outline" disabled={busy} onClick={()=>void run(async()=>{await user.reload();setVerified(user.emailVerified);setMsg(user.emailVerified?'Email verified.':'Not verified yet. Open the link in your email first.')})}><RefreshCw size={16}/> Refresh status</button>}{user.providerData.some(p=>p.providerId==='password')&&user.email&&<button className="kc-outline" disabled={busy} onClick={()=>void run(async()=>{await resetPassword(user.email!);setMsg('Password reset email sent.')})}><KeyRound size={16}/> Send password reset</button>}{error&&<p className="kc-error" role="alert">{error}</p>}{msg&&<p className="kc-success" role="status">{msg}</p>}</section>
+}

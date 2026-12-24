@@ -1,0 +1,4 @@
+import { UsersRound,CheckCircle2 } from 'lucide-react'
+import {Link} from 'react-router-dom'
+export function Logo(){return <span className="logo"><UsersRound size={27} strokeWidth={2.2}/><span>Khidmat<span className="logo-dot">.</span></span></span>}
+export default function Brand(){return <aside className="brand"><Link to="/" className="brand-logo"><Logo/></Link><div className="brand-content"><div className="auth-photo" role="img" aria-label="Volunteers preparing donations"/><h2>Connecting people who care.</h2><p>Find local support, share essentials and volunteer in your community.</p><div className="brand-benefits"><span><CheckCircle2 size={16}/> Local help requests</span><span><CheckCircle2 size={16}/> Volunteer connections</span></div></div><small>Khidmat Connect · Karachi, Pakistan</small></aside>}

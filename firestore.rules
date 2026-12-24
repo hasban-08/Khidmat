@@ -1,0 +1,115 @@
+rules_version = '2';
+service cloud.firestore {
+ match /databases/{database}/documents {
+  function signedIn() { return request.auth != null; }
+  function verified() { return signedIn() && request.auth.token.email_verified == true; }
+  function completed() { return verified() && exists(/databases/$(database)/documents/communityPrivateProfiles/$(request.auth.uid)) && exists(/databases/$(database)/documents/communityProfiles/$(request.auth.uid)); }
+  function own(uid) { return signedIn() && request.auth.uid == uid; }
+  function admin() { return completed() && exists(/databases/$(database)/documents/communityAdmins/$(request.auth.uid)) && get(/databases/$(database)/documents/communityAdmins/$(request.auth.uid)).data.enabled == true; }
+  function active(uid) { return exists(/databases/$(database)/documents/communityProfiles/$(uid)) && get(/databases/$(database)/documents/communityProfiles/$(uid)).data.status == 'active'; }
+  function activeSelf() { return completed() && active(request.auth.uid); }
+  function text(v,min,max) { return v is string && v.size() >= min && v.size() <= max; }
+  function role(v) { return v in ['member','volunteer']; }
+  function area(v) { return v in ['Gulshan-e-Iqbal','Korangi','Saddar','Clifton','North Nazimabad','Malir','Lyari','Other']; }
+  // Private account record used by the original authentication starter.
+  match /users/{uid} {
+   function valid() {
+    return request.resource.data.keys().hasOnly(['uid','name','email','role','createdAt'])
+      && request.resource.data.uid == uid
+      && request.resource.data.email == request.auth.token.email
+      && text(request.resource.data.name,1,100)
+      && role(request.resource.data.role);
+   }
+   allow read: if own(uid);
+   allow create: if own(uid) && valid() && request.resource.data.createdAt == request.time;
+   allow update: if own(uid) && valid() && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name','role','email']);
+   allow delete: if false;
+  }
+  // Only a trusted Firebase Console / Admin SDK operator can provision administrators.
+  match /communityAdmins/{uid} {
+   allow read: if own(uid);
+   allow write: if false;
+  }
+  // Sensitive information is isolated from the public member directory.
+  match /communityPrivateProfiles/{uid} {
+   function valid() {
+    let p = request.resource.data;
+    return p.keys().hasOnly(['phone','cnic','address'])
+      && p.phone is string && p.phone.matches('03[0-9]{9}')
+      && p.cnic is string && p.cnic.matches('[0-9]{5}-[0-9]{7}-[0-9]')
+      && text(p.address,8,300);
+   }
+   allow get: if verified() && own(uid);
+   allow list: if false;
+   allow create, update: if verified() && own(uid) && valid()
+      && existsAfter(/databases/$(database)/documents/communityProfiles/$(uid));
+   allow delete: if false;
+  }
+  match /communityProfiles/{uid} {
+   function valid() {
+    let p = request.resource.data;
+    return p.keys().hasOnly(['id','name','role','area','bio','status'])
+      && p.id == uid && text(p.name,1,100) && role(p.role) && area(p.area)
+      && text(p.bio,0,300) && p.status in ['active','suspended'];
+   }
+   allow get: if (verified() && own(uid)) || completed();
+   allow list: if completed();
+   allow create: if verified() && own(uid) && valid() && request.resource.data.status == 'active' && existsAfter(/databases/$(database)/documents/communityPrivateProfiles/$(uid));
+   allow update: if valid() && (
+     (verified() && own(uid) && resource.data.status == 'active' && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name','area','bio']))
+     || (admin() && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status','role']) && (uid != request.auth.uid || request.resource.data.status == resource.data.status))
+   );
+   allow delete: if false;
+  }
+  match /communityPosts/{id} {
+   function valid() {
+    let p = request.resource.data;
+    return p.keys().hasOnly(['authorId','title','body','kind','category','area','urgency','image','status','createdAt'])
+      && text(p.authorId,1,128) && text(p.title,1,100) && text(p.body,1,1500)
+      && p.kind in ['request','donation','update']
+      && p.category in ['Food & essentials','Medical equipment','Education','Clothing','Transport','Community']
+      && area(p.area) && p.urgency in ['normal','urgent']
+      && text(p.image,0,500) && (p.image == '' || p.image.matches('https://.+'))
+      && p.status in ['open','fulfilled','hidden'] && p.createdAt is int && p.createdAt > 0;
+   }
+   // Hidden posts are visible only to the owner and trusted administrators.
+   allow read: if completed() && (resource.data.status in ['open','fulfilled'] || own(resource.data.authorId) || admin());
+   allow create: if activeSelf() && valid() && request.resource.data.authorId == request.auth.uid && request.resource.data.status == 'open';
+   allow update: if valid() && (
+     (activeSelf() && resource.data.authorId == request.auth.uid && resource.data.status != 'hidden'
+       && request.resource.data.status in ['open','fulfilled']
+       && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['title','body','kind','category','area','urgency','image','status']))
+     || (admin() && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status']))
+   );
+   allow delete: if false;
+  }
+  match /communityConnections/{id} {
+   function participant() { return completed() && (resource.data.from == request.auth.uid || resource.data.to == request.auth.uid); }
+   function valid() {
+    let c = request.resource.data;
+    return c.keys().hasOnly(['id','from','to','status','createdAt']) && c.id == id
+      && text(c.from,1,128) && text(c.to,1,128) && c.from != c.to
+      && (id == c.from + '__' + c.to || id == c.to + '__' + c.from)
+      && c.status in ['pending','accepted'] && c.createdAt is int && c.createdAt > 0;
+   }
+   allow read: if participant();
+   allow create: if activeSelf() && valid() && request.resource.data.from == request.auth.uid
+     && active(request.resource.data.to) && request.resource.data.status == 'pending';
+   allow update: if activeSelf() && valid() && resource.data.to == request.auth.uid
+     && resource.data.status == 'pending' && request.resource.data.status == 'accepted'
+     && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status']);
+   allow delete: if participant();
+  }
+  match /communityReplies/{id} {
+   allow read: if completed();
+   allow create: if activeSelf()
+     && request.resource.data.keys().hasOnly(['postId','authorId','body','createdAt'])
+     && request.resource.data.authorId == request.auth.uid
+     && text(request.resource.data.postId,1,128) && text(request.resource.data.body,1,500)
+     && request.resource.data.createdAt is int && request.resource.data.createdAt > 0
+     && exists(/databases/$(database)/documents/communityPosts/$(request.resource.data.postId))
+     && get(/databases/$(database)/documents/communityPosts/$(request.resource.data.postId)).data.status != 'hidden';
+   allow update, delete: if false;
+  }
+ }
+}
